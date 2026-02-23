@@ -25,8 +25,62 @@ export default function SmartCCTV({ camera }: SmartCCTVProps) {
 
   // --- LOGIC SUARA ---
   const lastSpeakTime = useRef<number>(0);
-  const SPEAK_COOLDOWN = 10000; 
+  const SPEAK_COOLDOWN = 10000; // 10 detik jeda antar suara
 
+  // Helper TTS Bahasa Indonesia: tunggu voice id-ID lalu speak
+  async function getIndonesianVoice(): Promise<SpeechSynthesisVoice | null> {
+    return new Promise((resolve) => {
+      const findVoice = (voices: SpeechSynthesisVoice[]) => {
+        return (
+          voices.find(v => v.lang === 'id-ID' && /google|dina|indonesia|megan|olivia/i.test(v.name)) ||
+          voices.find(v => v.lang === 'id-ID') ||
+          voices.find(v => v.lang.startsWith('id'))
+        ) || null;
+      };
+
+      const voices = window.speechSynthesis.getVoices();
+      if (voices.length) return resolve(findVoice(voices));
+      window.speechSynthesis.onvoiceschanged = () => resolve(findVoice(window.speechSynthesis.getVoices()));
+    });
+  }
+
+  const speakIndo = async (text: string, opts?: { rate?: number; pitch?: number }) => {
+    if (!('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = 'id-ID';
+    utterance.rate = opts?.rate ?? 0.95;
+    utterance.pitch = opts?.pitch ?? 1.2;
+    utterance.volume = 1.0;
+    const voice = await getIndonesianVoice();
+    if (voice) utterance.voice = voice;
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const MISSING_LABELS: Record<string, string> = {
+    helmet: "helm",
+    vest: "rompi",
+    gloves: "sarung tangan",
+    boots: "sepatu",
+    mask: "masker",
+  };
+
+  const normalizeKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+  const mapItemLabel = (item: string) => {
+    const key = normalizeKey(item);
+    if (MISSING_LABELS[key]) return MISSING_LABELS[key];
+    // fallback: lowercased word, nicer than all-caps
+    return item.charAt(0).toLowerCase() + item.slice(1).toLowerCase();
+  };
+
+  const formatMissingList = (items: string[]) => {
+    const unique = Array.from(new Set(items || [])).map(mapItemLabel).filter(Boolean);
+    if (unique.length === 0) return "";
+    if (unique.length === 1) return unique[0];
+    if (unique.length === 2) return `${unique[0]} dan ${unique[1]}`;
+    return `${unique.slice(0, -1).join(', ')}, dan ${unique[unique.length - 1]}`;
+  };
   // 1. SETUP PLAYER
   useEffect(() => {
     let player: any;
@@ -73,8 +127,7 @@ export default function SmartCCTV({ camera }: SmartCCTVProps) {
           player = new JSMpeg.Player(url, {
             canvas: canvasRef.current,
             audio: false,
-            // PENTING: Matikan WebGL biar bisa di-snapshot
-            disableGl: true, 
+            disableGl: true, // PENTING: Matikan WebGL biar bisa di-snapshot
             videoBufferSize: 1024 * 1024, 
             onPlay: () => {
                 setLoading(false);
@@ -146,30 +199,26 @@ export default function SmartCCTV({ camera }: SmartCCTVProps) {
             setDetections(data.detections);
 
             // --- ALERT LOGIC ---
-            // Backend mengirim field 'shouldAlert' (true/false)
             if (data.shouldAlert) {
-                setIsAlerting(true); // Nyalakan border merah
+                setIsAlerting(true);
 
-                // --- VOICE ALERT ---
+                // --- VOICE ALERT UPDATE ---
                 const violations = data.detections.filter((d: any) => !d.is_compliant);
                 const now = Date.now();
+                
                 if (now - lastSpeakTime.current > SPEAK_COOLDOWN) {
                     const allMissing = violations.flatMap((v: any) => v.missing);
-                    const uniqueMissing = [...new Set(allMissing)]; 
-                    const missingText = uniqueMissing.join(" dan ");
+                    const uniqueMissing: any = [...new Set(allMissing)];
+                    const missingText = formatMissingList(uniqueMissing);
 
                     if (missingText) {
-                        const text = `Peringatan! Mohon gunakan ${missingText} dengan benar.`;
-                        const utterance = new SpeechSynthesisUtterance(text);
-                        utterance.lang = "id-ID"; 
-                        utterance.rate = 1.0; 
-                        utterance.volume = 1.0;
-                        window.speechSynthesis.speak(utterance);
-                        lastSpeakTime.current = now;
+                      const text = `Peringatan! Mohon gunakan ${missingText} dengan benar.`;
+                      await speakIndo(text, { rate: 0.95, pitch: 1.2 });
+                      lastSpeakTime.current = now;
                     }
                 }
             } else {
-                setIsAlerting(false); // Matikan border merah
+                setIsAlerting(false);
             }
           }
         } catch (e) { console.error("Scan API Error:", e); }
@@ -189,14 +238,11 @@ export default function SmartCCTV({ camera }: SmartCCTVProps) {
          return { x: displayWidth / videoWidth, y: displayHeight / videoHeight };
      }
      if (camera.type === "WEBCAM" && videoRef.current) {
-         // Webcam di <video> object-contain biasanya scaling otomatis
-         // Tapi karena kita gambar box absolute, kita perlu tau resolusi asli vs tampil
          const videoWidth = videoRef.current.videoWidth;
          const videoHeight = videoRef.current.videoHeight;
          const displayWidth = videoRef.current.clientWidth;
          const displayHeight = videoRef.current.clientHeight;
          
-         // Hitung aspect ratio fit (contain)
          const videoRatio = videoWidth / videoHeight;
          const displayRatio = displayWidth / displayHeight;
          
@@ -209,7 +255,6 @@ export default function SmartCCTV({ camera }: SmartCCTVProps) {
              finalHeight = finalWidth / videoRatio;
          }
          
-         // Offset karena object-contain di tengah (center)
          const offsetX = (displayWidth - finalWidth) / 2;
          const offsetY = (displayHeight - finalHeight) / 2;
 
@@ -268,10 +313,7 @@ export default function SmartCCTV({ camera }: SmartCCTVProps) {
       {/* LAYER DETEKSI */}
       {!loading && !error && detections.map((d, idx) => {
         const [x1, y1, x2, y2] = d.box;
-        
-        // HITUNG SCALING + OFFSET
         const scale = getScale();
-        
         const sx1 = (x1 * scale.x) + (scale.offsetX || 0);
         const sy1 = (y1 * scale.y) + (scale.offsetY || 0);
         const width = (x2 - x1) * scale.x;
@@ -294,9 +336,9 @@ export default function SmartCCTV({ camera }: SmartCCTVProps) {
             >
                 {!d.is_compliant && (
                     <div className="absolute -top-8 left-0 bg-red-600 text-white text-xs font-bold px-2 py-1 rounded shadow-lg whitespace-nowrap flex items-center gap-1">
-                        <AlertTriangle className="w-3 h-3" />
-                        MISSING: {d.missing.join(", ")}
-                    </div>
+                    <AlertTriangle className="w-3 h-3" />
+                    MISSING: {formatMissingList(d.missing)}
+                  </div>
                 )}
             </div>
         )
